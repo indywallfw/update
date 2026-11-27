@@ -1,6 +1,6 @@
 #!/bin/sh
 
-# Copyright (c) 2016-2024 Franco Fichtner <franco@opnsense.org>
+# Copyright (c) 2016-2026 Franco Fichtner <franco@opnsense.org>
 #
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions
@@ -34,13 +34,16 @@ fi
 
 WORKPREFIX="/tmp/opnsense-revert"
 WORKDIR=${WORKPREFIX}/${$}
+PRODUCT="OPNsense"
 PKG="pkg-static"
 
 DO_INSECURE=
 DO_LOCKKEEP=
 DO_RELEASE=
+DO_VERBOSE=
+DO_XINSTALL=
 
-while getopts ilr:z OPT; do
+while getopts ilr:xVz OPT; do
 	case ${OPT} in
 	i)
 		DO_INSECURE="-i"
@@ -51,8 +54,14 @@ while getopts ilr:z OPT; do
 	r)
 		DO_RELEASE="-r ${OPTARG}"
 		;;
+	V)
+		DO_VERBOSE="-V"
+		;;
 	z)
 		DO_RELEASE="-z"
+		;;
+	x)
+		DO_XINSTALL="-x"
 		;;
 	*)
 		echo "Usage: man ${0##*/}" >&2
@@ -63,6 +72,10 @@ done
 
 shift $((OPTIND - 1))
 
+if [ -n "${DO_VERBOSE}" ]; then
+	set -x
+fi
+
 for PACKAGE in ${@}; do
 	if ! ${PKG} query %n ${PACKAGE} > /dev/null; then
 		echo "Package '${PACKAGE}' is not installed" >&2
@@ -70,15 +83,21 @@ for PACKAGE in ${@}; do
 	fi
 done
 
-export ASSUME_ALWAYS_YES=yes
-
-MIRROR="$(opnsense-update -M)/MINT/${DO_RELEASE#-r }/latest/Latest"
-COREPKG=$(opnsense-version -n 2> /dev/null || true)
-COREDEP=
+MIRROR_CMD="opnsense-update -M ${DO_XINSTALL:+-d -a $(opnsense-version -X)}"
+MIRROR=/latest/Latest
 
 if [ "${DO_RELEASE}" = "-z" ]; then
-	MIRROR="$(opnsense-update -Mz)/latest/Latest"
+	# snapshots do not have a MINT structure per release
+	MIRROR="$(${MIRROR_CMD} -z)${MIRROR}"
+elif [ -n "${DO_RELEASE}" ]; then
+	# use the known per stable release structure
+	MIRROR="$(${MIRROR_CMD})/MINT/${DO_RELEASE#-r }${MIRROR}"
+else
+	MIRROR="$(${MIRROR_CMD})${MIRROR}"
 fi
+
+COREPKG=$(opnsense-version -n 2> /dev/null || true)
+COREDEP=
 
 if [ -n "${COREPKG}" ]; then
 	COREDEP=$(echo ${COREPKG}; ${PKG} query %dn ${COREPKG})
@@ -106,12 +125,10 @@ fetch()
 }
 
 for PACKAGE in ${@}; do
-	if [ -z "${DO_RELEASE}" ]; then
-		${PKG} fetch ${PACKAGE}
-	else
-		fetch ${PACKAGE}.pkg
-	fi
+	fetch ${PACKAGE}.pkg
 done
+
+export ASSUME_ALWAYS_YES=yes
 
 for PACKAGE in ${@}; do
 	# reset automatic, vital as per package metadata
@@ -130,12 +147,8 @@ for PACKAGE in ${@}; do
 		${PKG} unlock ${PACKAGE}
 	fi
 
-	if [ -z "${DO_RELEASE}" ]; then
-		${PKG} install -f ${PACKAGE}
-	else
-		${PKG} add -f ${WORKDIR}/${PACKAGE}.pkg
-	fi
-
+	${PKG} add -f ${WORKDIR}/${PACKAGE}.pkg
+	${PKG} annotate -M ${PACKAGE} repository ${PRODUCT}
 	${PKG} set -A ${AUTOMATIC} ${PACKAGE}
 done
 
