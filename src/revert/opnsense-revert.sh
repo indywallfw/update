@@ -144,11 +144,11 @@ for PACKAGE in ${@}; do
 
 	if [ -z "${DO_LOCKKEEP}" ]; then
 		# ignore active locks and do not let them persist
-		${PKG} unlock ${PACKAGE}
+		${PKG} unlock -q ${PACKAGE}
 	fi
 
 	${PKG} add -f ${WORKDIR}/${PACKAGE}.pkg
-	${PKG} annotate -M ${PACKAGE} repository ${PRODUCT}
+	${PKG} annotate -qM ${PACKAGE} repository ${PRODUCT}
 	${PKG} set -A ${AUTOMATIC} ${PACKAGE}
 done
 
