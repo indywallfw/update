@@ -46,6 +46,7 @@ PKG="pkg-static"
 
 # static replacements during build time
 RELEASE_DEFAULT="%%RELEASE%%"
+RELEASE_SERIES="%%SERIES%%"
 RELEASE_KERNEL="%%KERNEL%%"
 RELEASE_BASE="%%BASE%%"
 
@@ -56,7 +57,7 @@ RELEASE_BASE=${RELEASE_BASE:-${RELEASE_DEFAULT}}
 # package repo files provided via core
 ORIGIN_AUX="${REPOSDIR}/${PRODUCT}-aux.conf"
 ORIGIN_FBSD="${REPOSDIR}/FreeBSD.conf"
-ORIGIN="${REPOSDIR}/${PRODUCT}.conf"
+ORIGIN_MAIN="${REPOSDIR}/${PRODUCT}.conf"
 
 LOGFILE_UPGRADE="${WORKPREFIX}/.upgrade.log"
 LOGFILE_UPDATE="${WORKPREFIX}/.update.log"
@@ -164,8 +165,12 @@ base_version()
 
 mirror_abi()
 {
-	local DIR="\2"
+	local DIR=${RELEASE_SERIES}
 	local OPT=${1}
+
+	if [ -n "${DO_MIRROR}" ]; then
+		DIR="\2"
+	fi
 
 	ABI=$(opnsense-verify -a)
 
@@ -193,8 +198,7 @@ mirror_abi()
 		DIR="snapshots"
 	fi
 
-	# The first part after ABI is our suffix and
-	# we need all of it to find the correct sets.
+	# capture the effective release ABI for mirror mode
 	MIRROR=$(sed -n 's/'"${URL_KEY}"'\"\(.*\/${ABI}\/\)\([^\/]*\)\/.*/\1'"${DIR}"'/p' ${ORIGIN})
 	if [ -z "${MIRROR}" ]; then
 		echo "Mirror read failed." >&2
@@ -532,6 +536,15 @@ set_release()
 	RELEASE_BASE=${1}
 }
 
+set_origin()
+{
+	ORIGIN=${1}
+	if [ ! -f ${ORIGIN} ]; then
+		echo "Missing ${ORIGIN}" >&2
+		exit 1
+	fi
+}
+
 # Indywall: base, kernel and packages sets are all named after the release
 set_release "$(indywall_release)"
 
@@ -631,17 +644,14 @@ mod_enablerepo()
 
 if [ -z "${DO_MIRROR}" -a -n "${DO_DEFAULTS}" ]; then
 	# restore defaults before potential replace, but not in mirror mode
-	for FILE in ${ORIGIN} ${ORIGIN_AUX} ${ORIGIN_FBSD}; do
+	for FILE in ${ORIGIN_MAIN} ${ORIGIN_AUX} ${ORIGIN_FBSD}; do
 		if [ -f ${FILE}.sample ]; then
 			cp ${FILE}.sample ${FILE}
 		fi
 	done
 fi
 
-if [ ! -f ${ORIGIN} ]; then
-	echo "Missing ${ORIGIN}" >&2
-	exit 1
-fi
+set_origin ${ORIGIN_MAIN}
 
 if [ -z "${DO_MIRROR}" ]; then
 	if [ -n "${DO_MIRRORURL}" ]; then
@@ -674,11 +684,7 @@ if [ -n "${DO_MIRROR}" ]; then
 	if [ "${DO_MIRROR}" = "-M" ]; then
 		# only print mirror URL
 		if [ -n "${DO_DEFAULTS}" ]; then
-			ORIGIN=${ORIGIN}.sample
-			if [ ! -f ${ORIGIN} ]; then
-				echo "Missing ${ORIGIN}" >&2
-				exit 1
-			fi
+			set_origin ${ORIGIN_MAIN}.sample
 		fi
 		mirror_abi
 	elif [ "${DO_MIRROR}" = "-x" -o "${DO_MIRROR}" = "-Y" ]; then
@@ -689,11 +695,7 @@ if [ -n "${DO_MIRROR}" ]; then
 		# appropriate for the configuration
 		# requiring pre and postprocessing
 		if [ -z "$(mirror_sub)" ]; then
-			ORIGIN=${ORIGIN}.sample
-			if [ ! -f ${ORIGIN} ]; then
-				echo "Missing ${ORIGIN}" >&2
-				exit 1
-			fi
+			set_origin ${ORIGIN_MAIN}.sample
 		fi
 		URL=$(mirror_abi)
 		echo ${URL%/*}/$(opnsense-version -x)
@@ -714,13 +716,6 @@ elif  [ -n "${DO_LOGFILEg}${DO_LOGFILEG}" ]; then
 		[ -f ${LOGFILE} ] && cat ${LOGFILE}
 	done
 	exit 0
-fi
-
-if ! grep -q "${SIG_KEY}\"fingerprints\"" ${ORIGIN}; then
-	# enable insecure mode if repo is unsigned
-	DO_INSECURE="-i"
-
-	[ -z "${DO_CHECK}" ] && echo "WARNING: ${ORIGIN} does not use fingerprints, disabling signature checks." >&2
 fi
 
 if [ -n "${DO_TEST}" ]; then
@@ -798,18 +793,20 @@ if [ -n "${DO_CHECK}" ]; then
 		exit 1
 	fi
 
-	# -B / -K are setting -f so lead with their checks here
+	# lead with these checks because they imply DO_FORCE
 	if [ "${DO_BASE}" = "-B" ]; then
-		if [ -f "${PENDING_BASE}" ]; then
-			exit 0
-		fi
+		[ -f "${PENDING_BASE}" ]
+		exit ${?}
 	elif [ "${DO_KERNEL}" = "-K" ]; then
-		if [ -f "${PENDING_KERNEL}" ]; then
-			exit 0
-		fi
-	elif [ -n "${DO_FORCE}" ]; then
-		exit 0
+		[ -f "${PENDING_KERNEL}" ]
+		exit ${?}
+	elif [ "${DO_PKGS}" = "-P" ]; then
+		[ -f "${PENDING_PKGS}" ]
+		exit ${?}
 	fi
+
+	# it means we always want to update
+	[ -n "${DO_FORCE}" ] && exit 0
 
 	# non-upgrade compare operations can be done now when not forced
 	if [ -n "${DO_TYPE}" ]; then
@@ -881,7 +878,7 @@ if [ "${DO_PKGS}" = "-p" -a -z "${DO_UPGRADE}${DO_SIZE}" ]; then
 	CORE=$(opnsense-version -n)
 
 	# clean up deferred sets that could be there
-	rm -rf ${PENDINGDIR}/packages-*
+	rm -rf ${PENDING_PKGS} ${INSECURE_PKGS} ${PENDINGDIR}/packages-*
 
 	backup_origin
 
@@ -959,6 +956,13 @@ KERNELSET=kernel-${RELEASE_KERNEL}-${ARCH}${DEVICE}.txz
 PACKAGESSET=packages-${RELEASE_DEFAULT}-${ARCH}.tar
 TESTSSET=tests-${RELEASE_DEFAULT}-${ARCH}.txz
 BASESET=base-${RELEASE_BASE}-${ARCH}.txz
+
+if ! grep -q "${SIG_KEY}\"fingerprints\"" ${ORIGIN}; then
+	# enable insecure mode if repo is unsigned
+	DO_INSECURE="-i"
+
+	[ -z "${DO_CHECK}" ] && echo "WARNING: ${ORIGIN} does not use fingerprints, disabling signature checks." >&2
+fi
 
 MIRROR="$(mirror_abi)/sets"
 
@@ -1278,7 +1282,7 @@ if [ "${DO_PKGS}" = "-p" -a -n "${DO_UPGRADE}" ]; then
 	printf %s "Extracting ${PACKAGESSET}..."
 
 	# clean up from a potential previous run
-	rm -rf ${PENDINGDIR}/packages-*
+	rm -rf ${PENDING_PKGS} ${INSECURE_PKGS} ${PENDINGDIR}/packages-*
 	mkdir -p ${PENDINGDIR}/packages-${RELEASE_DEFAULT}
 	${PKG} update -q 2> /dev/null && ${PKG} clean -qya
 
@@ -1286,12 +1290,9 @@ if [ "${DO_PKGS}" = "-p" -a -n "${DO_UPGRADE}" ]; then
 	tar -C${PENDINGDIR}/packages-${RELEASE_DEFAULT} -xpf \
 	    ${WORKDIR}/${PACKAGESSET}
 
-	# add action marker for next run
+	# add action markers for next run
+	[ -n "${DO_INSECURE}" ] && touch "${INSECURE_PKGS}"
 	echo ${RELEASE_DEFAULT} > "${PENDING_PKGS}"
-
-	if [ -n "${DO_INSECURE}" ]; then
-		touch "${INSECURE_PKGS}"
-	fi
 
 	echo " done"
 fi
@@ -1300,7 +1301,7 @@ if [ "${DO_BASE}" = "-b" -a -n "${DO_UPGRADE}" ]; then
 	printf %s "Extracting ${BASESET}..."
 
 	# clean up from a potential previous run
-	rm -rf ${PENDINGDIR}/base-*
+	rm -rf ${PENDING_BASE} ${PENDINGDIR}/base-*
 	mkdir -p ${PENDINGDIR}
 
 	# push pending base update to deferred
@@ -1316,7 +1317,7 @@ if [ "${DO_KERNEL}" = "-k" -a -n "${DO_UPGRADE}" ]; then
 	printf %s "Extracting ${KERNELSET}..."
 
 	# clean up from a potential previous run
-	rm -rf ${PENDINGDIR}/kernel-*
+	rm -rf ${PENDING_KERNEL} ${PENDINGDIR}/kernel-*
 	mkdir -p ${PENDINGDIR}
 
 	# push pending base update to deferred
@@ -1332,7 +1333,7 @@ if [ -n "${DO_KERNEL}" -a -z "${DO_UPGRADE}" ]; then
 	install_kernel
 
 	# clean up deferred sets that could be there
-	rm -rf ${PENDINGDIR}/kernel-*
+	rm -rf ${PENDING_KERNEL} ${PENDINGDIR}/kernel-*
 fi
 
 if [ -n "${DO_BASE}" -a -z "${DO_UPGRADE}" ]; then
@@ -1361,7 +1362,7 @@ if [ -n "${DO_BASE}" -a -z "${DO_UPGRADE}" ]; then
 	install_base
 
 	# clean up deferred sets that could be there
-	rm -rf ${PENDINGDIR}/base-*
+	rm -rf ${PENDING_BASE} ${PENDINGDIR}/base-*
 fi
 
 if [ "${DO_BASE}" = "-b" -a -z "${DO_RELEASE}${DO_UPGRADE}" ] || [ -n "${DO_CLEAN}" ]; then
@@ -1374,7 +1375,7 @@ if [ "${DO_PKGS}" = "-P" -a -z "${DO_UPGRADE}" ]; then
 	install_pkgs
 
 	# clean up deferred sets that could be there
-	rm -rf ${PENDINGDIR}/packages-*
+	rm -rf ${PENDING_PKGS} ${INSECURE_PKGS} ${PENDINGDIR}/packages-*
 
 	# relaunch here for cleanup
 	opnsense-update -Fs

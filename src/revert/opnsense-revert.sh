@@ -37,19 +37,24 @@ WORKDIR=${WORKPREFIX}/${$}
 PRODUCT="OPNsense"
 PKG="pkg-static"
 
+DO_BASE=
 DO_INSECURE=
-DO_LOCKKEEP=
+DO_KERNEL=
 DO_RELEASE=
+DO_SNAPSHOT=
 DO_VERBOSE=
 DO_XINSTALL=
 
-while getopts ilr:xVz OPT; do
+while getopts bikr:xVz OPT; do
 	case ${OPT} in
+	b)
+		DO_BASE="-b"
+		;;
 	i)
 		DO_INSECURE="-i"
 		;;
-	l)
-		LOCKKEEP="-l"
+	k)
+		DO_KERNEL="-k"
 		;;
 	r)
 		DO_RELEASE="-r ${OPTARG}"
@@ -58,7 +63,7 @@ while getopts ilr:xVz OPT; do
 		DO_VERBOSE="-V"
 		;;
 	z)
-		DO_RELEASE="-z"
+		DO_SNAPSHOT="-z"
 		;;
 	x)
 		DO_XINSTALL="-x"
@@ -86,7 +91,7 @@ done
 MIRROR_CMD="opnsense-update -M ${DO_XINSTALL:+-d -a $(opnsense-version -X)}"
 MIRROR=/latest/Latest
 
-if [ "${DO_RELEASE}" = "-z" ]; then
+if [ -n "${DO_SNAPSHOT}" ]; then
 	# snapshots do not have a MINT structure per release
 	MIRROR="$(${MIRROR_CMD} -z)${MIRROR}"
 elif [ -n "${DO_RELEASE}" ]; then
@@ -125,13 +130,17 @@ fetch()
 }
 
 for PACKAGE in ${@}; do
+	# use the to-be-reverted base and kernel target
+	[ "${PACKAGE}" = "opnsense-update" ] && DO_RELEASE=
+
 	fetch ${PACKAGE}.pkg
 done
 
 export ASSUME_ALWAYS_YES=yes
 
 for PACKAGE in ${@}; do
-	# reset automatic, vital as per package metadata
+	# keep lock, reset automatic, vital as per package metadata
+	LOCKED=$(${PKG} query %k ${PACKAGE})
 	AUTOMATIC="1"
 
 	if [ -n "${COREPKG}" -a "$(echo "${COREDEP}" | grep -c ${PACKAGE})" != "0" ]; then
@@ -142,14 +151,17 @@ for PACKAGE in ${@}; do
 		AUTOMATIC="0"
 	fi
 
-	if [ -z "${DO_LOCKKEEP}" ]; then
-		# ignore active locks and do not let them persist
-		${PKG} unlock -q ${PACKAGE}
-	fi
-
+	[ "${LOCKED}" = "1" ] && ${PKG} unlock -q ${PACKAGE}
 	${PKG} add -f ${WORKDIR}/${PACKAGE}.pkg
 	${PKG} annotate -qM ${PACKAGE} repository ${PRODUCT}
 	${PKG} set -A ${AUTOMATIC} ${PACKAGE}
+	[ "${LOCKED}" = "1" ] && ${PKG} lock -q ${PACKAGE}
 done
+
+if [ -n "${DO_BASE}${DO_KERNEL}" ]; then
+	# XXX pass DO_XINSTALL when properly supported
+	opnsense-update ${DO_BASE} ${DO_KERNEL} -f ${DO_RELEASE} \
+	    ${DO_SNAPSHOT} ${DO_INSECURE} ${DO_VERBOSE}
+fi
 
 rm -rf ${WORKPREFIX}/*
