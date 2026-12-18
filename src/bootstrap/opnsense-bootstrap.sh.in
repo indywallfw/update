@@ -40,11 +40,13 @@ DO_BARE=
 DO_FACTORY=
 DO_INSECURE=
 DO_QUICK=
+DO_SNAPSHOT=
 DO_TYPE=
+DO_UPGRADE=
 DO_VERBOSE=
 DO_YES=
 
-while getopts A:a:Bbfiqr:R:t:vVyz OPT; do
+while getopts A:a:Bbfiqr:R:t:uvVyz OPT; do
 	case ${OPT} in
 	A)
 		ACCOUNT="${OPTARG}"
@@ -52,11 +54,8 @@ while getopts A:a:Bbfiqr:R:t:vVyz OPT; do
 	a)
 		DO_ABI="-a ${OPTARG}"
 		;;
-	B)
-		DO_BARE="-B"
-		;;
-	b)
-		DO_BARE="-b"
+	B|b)
+		DO_BARE="-${OPT}"
 		;;
 	f)
 		DO_FACTORY="-f"
@@ -75,6 +74,9 @@ while getopts A:a:Bbfiqr:R:t:vVyz OPT; do
 		;;
 	t)
 		DO_TYPE="-t ${OPTARG}"
+		;;
+	u)
+		DO_UPGRADE="-${OPT}"
 		;;
 	V)
 		DO_VERBOSE="-V"
@@ -98,6 +100,15 @@ done
 
 shift $((OPTIND - 1))
 
+case "${DO_BARE}${DO_QUICK}${DO_UPGRADE}" in
+""|-B|-b|-q|-u)
+	;;
+*)
+	echo "Usage: man ${0##*/}" >&2
+	exit 1
+	;;
+esac
+
 if [ "$(id -u)" != "0" ]; then
 	echo "Must be root." >&2
 	exit 1
@@ -107,7 +118,7 @@ if [ -n "${DO_VERBOSE}" ]; then
 	set -x
 fi
 
-if [ -z "${RELEASE%"%%"*"%%"}" ]; then
+if [ -z "${RELEASE%"%%"*"%%"}${DO_UPGRADE}" ]; then
 	echo "Must specify an OPNsense release." >&2
 	exit 1
 fi
@@ -126,22 +137,35 @@ amd64|aarch64)
 	;;
 esac
 
-if [ -n "${FREEBSD%"%%"*"%%"}" -a "$(uname -r | colrm 4)" != "${FREEBSD%.*}." ]; then
-	echo "Must be a FreeBSD ${FREEBSD%.*} release." >&2
+_FREEBSD=$(uname -r)
+_FREEBSD=${_FREEBSD%%-*}
+if [ -z "${FREEBSD%"%%"*"%%"}" ]; then
+	FREEBSD=${_FREEBSD}
+elif [ "${_FREEBSD%%.*}" != "${FREEBSD%%.*}" ]; then
+	echo "Must be running a FreeBSD ${FREEBSD%%.*} release." >&2
 	exit 1
 fi
 
-if [ -z "${DO_QUICK}" ]; then
+OPERATION=deleted
+
+if [ -n "${DO_UPGRADE}" ]; then
+	RELEASE=$(opnsense-update -vR)
+	if [ -z "${RELEASE}" ]; then
+		echo "No major upgrade available yet." >&2
+		exit 1
+	fi
+	OPERATION=reinstalled
+fi
+
+if [ -n "${DO_BARE}" ]; then
+	echo "The selected bare mode will only bootstrap the package repository."
+	echo
+elif [ -z "${DO_QUICK}" ]; then
 	echo "This utility will attempt to turn this installation into the latest"
-	echo "OPNsense ${RELEASE} release.  All packages will be deleted, the base"
+	echo "OPNsense ${RELEASE} release.  All packages will be ${OPERATION}, the base"
 	echo "system and kernel will be replaced, and if all went well the system"
 	echo "will automatically reboot."
 	echo
-
-	if [ -n "${DO_BARE}" ]; then
-		echo "The selected bare mode will only bootstrap the package repository."
-		echo
-	fi
 fi
 
 if [ -z "${DO_YES}" ]; then
@@ -157,7 +181,7 @@ if [ -z "${DO_YES}" ]; then
 	esac
 fi
 
-if [ -n "${DO_FACTORY}" ]; then
+if [ -n "${DO_FACTORY}" -a -z "${DO_UPGRADE}" ]; then
 	if [ -z "${DO_YES}" ]; then
 		printf %s "Factory reset mode selected, are you sure? [y/N]: "
 
@@ -192,10 +216,8 @@ if [ -n "${DO_QUICK}" ]; then
 		rm -rf /conf/*
 	fi
 
-	exec opnsense-update ${DO_INSECURE} ${DO_VERBOSE} ${DO_TYPE} -bkpf
+	exec opnsense-update ${DO_INSECURE} ${DO_TYPE} -bkpf
 fi
-
-rm -rf /usr/local/etc/pkg
 
 rm -rf "${WORKDIR:?}"/*
 mkdir -p ${WORKDIR}
@@ -212,6 +234,7 @@ SUBDIR="stable-${RELEASE}"
 if [ -n "${DO_SNAPSHOT}" ]; then
 	SUBDIR="master"
 	SUBFILE="master"
+	FREEBSD="*"
 fi
 
 if [ -z "${DO_ABI}" ]; then
@@ -223,9 +246,15 @@ eval URL="${URL}"
 fetch -o ${WORKDIR}/${REPOSITORY}.tar.gz "${URL}/${SUBFILE}.tar.gz"
 tar -C ${WORKDIR} -xf ${WORKDIR}/${REPOSITORY}.tar.gz
 
-if [ -z "${DO_BARE}" ]; then
+_FREEBSD=$(make -C ${WORKDIR}/${REPOSITORY}-${SUBDIR} -V CORE_FREEBSD)
+if [ "${FREEBSD%%.*}" != "${_FREEBSD%%.*}" ]; then
+	echo "Cannot bootstrap a FreeBSD ${_FREEBSD%%.*} release." >&2
+	exit 1
+fi
+
+if [ -z "${DO_BARE}${DO_UPGRADE}" ]; then
 	if pkg -N; then
-		pkg unlock -ya
+		pkg unlock -a
 		if [ -n "$(pkg query %n FreeBSD-set-base)" ]; then
 			pkg unregister -fg 'FreeBSD-*'
 		fi
@@ -234,9 +263,24 @@ if [ -z "${DO_BARE}" ]; then
 	rm -rf /var/db/pkg/*
 fi
 
+if [ -n "${DO_UPGRADE}" ]; then
+	/usr/local/etc/rc.syshook upgrade
+else
+	rm -rf /usr/local/etc/pkg
+fi
+
 make -C ${WORKDIR}/${REPOSITORY}-${SUBDIR} bootstrap DESTDIR= CORE_ABI="${DO_ABI#"-a "}"
 
-if [ "${DO_BARE}" = "-B" ]; then
+if [ -n "${DO_UPGRADE}" ]; then
+	# beyond this point verify everything
+	unset SSL_NO_VERIFY_PEER
+
+	pkg unlock -a
+	opnsense-update -pkbf ${DO_TYPE}
+	echo "${RELEASE}" > /usr/local/opnsense/version/pkgs
+
+	reboot
+elif [ "${DO_BARE}" = "-B" ]; then
 	for FILE in $(find -s ${REPOSDIR} -type f -name "*.conf"); do
 		mv ${FILE} ${FILE}.sample
 	done
@@ -258,6 +302,6 @@ elif [ -z "${DO_BARE}" ]; then
 	# beyond this point verify everything
 	unset SSL_NO_VERIFY_PEER
 
-	opnsense-update ${DO_VERBOSE} -bkf
+	opnsense-update -bkf
 	reboot
 fi
