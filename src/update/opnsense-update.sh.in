@@ -588,20 +588,27 @@ if [ -n "${DO_VERSION}" ]; then
 	exit 0
 fi
 
+mod_escape()
+{
+	printf '%s' "${1}" | sed 's/&/\\&/g'
+}
+
 mod_mirrorurl()
 {
+	# replace the package repo location
+	local MIRRORURL=$(mod_escape "${DO_MIRRORURL#"-m "}")
+
 	if [ ! -f ${1} ]; then
 		return 0
 	fi
 
-	# replace the package repo location
-	sed -i '' '/'"${URL_KEY}"'/s|".*${ABI}|"'"${DO_MIRRORURL#"-m "}"'/${ABI}|' ${1}
+	sed -i '' '/'"${URL_KEY}"'/s|".*${ABI}|"'"${MIRRORURL}"'/${ABI}|' ${1}
 }
 
 mod_mirrorabi()
 {
 	# replace the package repo ABI
-	MIRRORABI=${DO_MIRRORABI#"-A "}
+	local MIRRORABI=$(mod_escape "${DO_MIRRORABI#"-A "}")
 
 	if [ -z "${MIRRORABI%%*/*}" ]; then
 		echo "Mirror ABI cannot be a subdirectory" >&2
@@ -618,7 +625,7 @@ mod_mirrorabi()
 mod_mirrordir()
 {
 	# replace the package repo name
-	MIRRORDIR=${DO_MIRRORDIR#"-n "}
+	local MIRRORDIR=$(mod_escape "${DO_MIRRORDIR#"-n "}")
 
 	if [ ! -f ${1} ]; then
 		return 0
